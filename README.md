@@ -57,47 +57,6 @@ This repository provides the **first national-scale, high-resolution (30m) flood
 
 > **Note**: Figure 8 has been corrected. See [Corrigendum DOI: 10.1016/j.ijdrr.2025.105842](https://doi.org/10.1016/j.ijdrr.2025.105842) (Published: November 14, 2025)
 
----
-
-## Interactive Notebooks
-
-We provide two Jupyter notebooks for working with the flood susceptibility data:
-
-<table>
-  <tr>
-    <th>Notebook</th>
-    <th>Description</th>
-    <th>Launch</th>
-  </tr>
-  <tr>
-    <td><b><a href="notebooks/01_zenodo_cog_analysis.ipynb">01_zenodo_cog_analysis.ipynb</a></b></td>
-    <td>
-      <b>Cloud-Native COG Workflow</b><br>
-      Work with Zenodo-hosted Cloud Optimized GeoTIFFs directly without downloading. Demonstrates windowed reads for regional analysis (e.g., Karachi), visualization with custom colormaps, and efficient data extraction.
-    </td>
-    <td>
-      <a href="https://colab.research.google.com/github/waleedgeo/FSM-PK/blob/main/notebooks/01_zenodo_cog_analysis.ipynb">
-        <img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab">
-      </a>
-    </td>
-  </tr>
-  <tr>
-    <td><b><a href="notebooks/02_gee_interactive_map.ipynb">02_gee_interactive_map.ipynb</a></b></td>
-    <td>
-      <b>Google Earth Engine Workflow</b><br>
-      Server-side processing using GEE Python API. Features interactive split-panel comparison with satellite imagery, spatial analysis, and area calculations using geemap.
-    </td>
-    <td>
-      <a href="https://colab.research.google.com/github/waleedgeo/FSM-PK/blob/main/notebooks/02_gee_interactive_map.ipynb">
-        <img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab">
-      </a>
-    </td>
-  </tr>
-</table>
-
-See [`docs/environment_setup.md`](docs/environment_setup.md) for setup instructions.
-
----
 
 ## Data Access
 
