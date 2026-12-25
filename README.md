@@ -1,3 +1,27 @@
+## CS877 Deliverable 3: Replication & Extension (`d3-final`)
+
+**Author:** Muhammad Osaid Rizwan (580368), NUST SEECS  
+**Course:** CS877 Artificial Intelligence and Machine Learning (Dr. Fahd Sikandar Khan)  
+**Title:** *Spatially Validated and Infrastructure-Aware Flood Susceptibility Mapping in Pakistan: A Multi-Model Replication and Extension of Waleed & Sajjad (2025)*
+
+### Setup
+```bash
+pip install -r requirements.txt
+```
+
+### Reproducing All Tables and Figures
+
+| Report Artifact | Command | Raw Output / File |
+|---|---|---|
+| **Table 1** (3-seed benchmark: 10-fold, `+DTDam_km`, 0.5° spatial CV) | `python other/d3_analysis.py` | Raw CSV summary tables in `other/` |
+| **Figure 1** (5-class LightGBM susceptibility map + 13 dams/barrages) | `python run_fsm.py` | `fsm_paper_reproduction_dashboard.png` |
+| **Figure 2** (XGBoost vs. LightGBM feature importance) | `python other/d3_analysis.py` | Feature importance plot in `other/` |
+| **Figure 3** (Spatial block CV ROC curves & isotonic calibration reliability) | `python other/d3_analysis.py` | ROC & calibration plot in `other/` |
+| **Figure 4** (Hyperparameter sensitivity: `num_leaves` vs. `learning_rate`) | `python other/d3_optional_plots.py` | Sensitivity plot in `other/` |
+| **Figure 5** (Spatial CV accuracy by latitude zone & elevation quartile) | `python other/d3_optional_plots.py` | Subgroup error analysis plot in `other/` |
+| **UNOSAT Flood Inventory Reproduction** | `python other/repro_unosat.py` | Processed 19,862-point dataset |
+
+---
 # High-resolution Flood Susceptibility Mapping and Exposure Assessment in Pakistan
 
 [![DOI](https://img.shields.io/badge/DOI-10.1016%2Fj.ijdrr.2025.105442-blue)](https://doi.org/10.1016/j.ijdrr.2025.105442)
