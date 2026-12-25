@@ -1,5 +1,6 @@
-import os
+﻿import os
 import glob
+import time
 from datetime import datetime
 import numpy as np
 import pandas as pd
@@ -12,6 +13,8 @@ from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.pipeline import Pipeline
 from sklearn.model_selection import StratifiedKFold, GroupKFold
 from sklearn.calibration import CalibratedClassifierCV
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.neural_network import MLPClassifier
 from sklearn.metrics import (
     accuracy_score, f1_score, roc_auc_score,
     precision_score, recall_score, confusion_matrix,
@@ -19,6 +22,7 @@ from sklearn.metrics import (
 )
 import lightgbm as lgb
 import xgboost as xgb
+from catboost import CatBoostClassifier
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -30,7 +34,9 @@ FEATURES_DIR = os.path.join(BASE_DIR, "features")
 UNOSAT_DIR = os.path.join(ROOT_DIR, "unosat")
 LOG_DIR = os.path.join(BASE_DIR, "logs")
 os.makedirs(LOG_DIR, exist_ok=True)
-LOG_FILE = os.path.join(LOG_DIR, "d2_unosat_run.log")
+LOG_FILE = os.path.join(LOG_DIR, "d3_multiseed_run.log")
+
+SEEDS = [42, 102, 202]
 
 PAPER_10_FEATURES = {
     "aspect", "curvature", "distdrainage", "distriver", "distroads",
@@ -143,100 +149,162 @@ def load_unosat_trees_by_year(unosat_dir):
     return tree_14, tree_22
 
 
-def eval_paper_10fold(X, y, feature_names, model_type, label):
-    """Exact Section 2.6 10-Fold Stratified CV with Paper Preprocessing & Table 2 Metrics."""
-    skf = StratifiedKFold(n_splits=10, shuffle=True, random_state=42)
-    accs, precs, recs, f1s, jaccs, aucs, losses, briers = [], [], [], [], [], [], [], []
-    cm_total = np.zeros((2, 2), dtype=np.float64)
-
-    for tr, te in skf.split(X, y):
-        if model_type == "lgb":
-            clf = lgb.LGBMClassifier(
-                objective="binary", n_estimators=100, learning_rate=0.1,
-                num_leaves=31, random_state=42, n_jobs=4, verbose=-1
-            )
-        else:
-            clf = xgb.XGBClassifier(
-                objective="binary:logistic", eval_metric="logloss",
-                n_estimators=100, learning_rate=0.1, max_depth=6,
-                random_state=42, n_jobs=4
-            )
-        pipe = Pipeline([
-            ("prep", PaperFCFPreprocessor(feature_names)),
-            ("clf", clf)
-        ])
-        pipe.fit(X[tr], y[tr])
-        prob = pipe.predict_proba(X[te])[:, 1]
-        pred = (prob >= 0.5).astype(int)
-
-        cm = confusion_matrix(y[te], pred, labels=[0, 1])
-        cm_total += cm
-        tn, fp, fn, tp = cm.ravel()
-
-        accs.append(accuracy_score(y[te], pred))
-        precs.append(precision_score(y[te], pred))
-        recs.append(recall_score(y[te], pred))
-        f1s.append(f1_score(y[te], pred))
-        # Standard IoU Jaccard: TP / (TP + FP + FN)
-        jaccs.append(tp / max(tp + fp + fn, 1))
-        aucs.append(roc_auc_score(y[te], prob))
-        losses.append(log_loss(y[te], prob))
-        briers.append(brier_score_loss(y[te], prob))
-
-    adj_acc = np.mean([np.mean(accs), np.mean(precs), np.mean(recs), np.mean(f1s), np.mean(aucs)])
-    cm_pct = (cm_total / cm_total.sum()) * 100.0
-    log(
-        f"{label:38s} | Acc: {np.mean(accs):.4f} | Prec: {np.mean(precs):.4f} | "
-        f"Rec: {np.mean(recs):.4f} | F1: {np.mean(f1s):.4f} | Jacc: {np.mean(jaccs):.4f} | "
-        f"AdjAcc: {adj_acc:.4f} | AUC: {np.mean(aucs):.4f} (+/-{np.std(aucs):.4f})"
-    )
-    log(
-        f"   -> Confusion Matrix (%) [TN, FP / FN, TP]: "
-        f"TN={cm_pct[0,0]:.2f}%, FP={cm_pct[0,1]:.2f}%, FN={cm_pct[1,0]:.2f}%, TP={cm_pct[1,1]:.2f}%"
-    )
-
-
-def eval_spatial_block_cv(X, y, feature_names, groups, calibrate, label):
-    aucs, f1s, accs, precs, recs, losses, briers = [], [], [], [], [], [], []
-    gkf = GroupKFold(n_splits=10)
-    for tr, te in gkf.split(X, y, groups=groups):
-        base = lgb.LGBMClassifier(
+def make_model(model_type, seed, spatial=False):
+    min_leaf = 50 if spatial else 20
+    if model_type == "lgb":
+        return lgb.LGBMClassifier(
             objective="binary", n_estimators=100, learning_rate=0.1,
-            num_leaves=31, min_child_samples=50, reg_lambda=1.0,
-            random_state=42, n_jobs=4, verbose=-1
+            num_leaves=31, min_child_samples=min_leaf,
+            reg_lambda=1.0 if spatial else 0.0,
+            random_state=seed, n_jobs=4, verbose=-1
         )
-        clf = CalibratedClassifierCV(base, method="isotonic", cv=3) if calibrate else base
-        pipe = Pipeline([
-            ("prep", PaperFCFPreprocessor(feature_names)),
-            ("clf", clf)
-        ])
-        pipe.fit(X[tr], y[tr])
-        prob = pipe.predict_proba(X[te])[:, 1]
-        pred = (prob >= 0.5).astype(int)
-        aucs.append(roc_auc_score(y[te], prob))
-        f1s.append(f1_score(y[te], pred))
-        accs.append(accuracy_score(y[te], pred))
-        precs.append(precision_score(y[te], pred))
-        recs.append(recall_score(y[te], pred))
-        losses.append(log_loss(y[te], prob))
-        briers.append(brier_score_loss(y[te], prob))
+    elif model_type == "xgb":
+        return xgb.XGBClassifier(
+            objective="binary:logistic", eval_metric="logloss",
+            n_estimators=100, learning_rate=0.1, max_depth=6,
+            random_state=seed, n_jobs=4
+        )
+    elif model_type == "catboost":
+        return CatBoostClassifier(
+            iterations=100, learning_rate=0.1, depth=6,
+            random_seed=seed, thread_count=4, verbose=0
+        )
+    elif model_type == "hgb":
+        return HistGradientBoostingClassifier(
+            max_iter=100, learning_rate=0.1, max_leaf_nodes=31,
+            min_samples_leaf=min_leaf, random_state=seed
+        )
+    elif model_type == "mlp":
+        return MLPClassifier(
+            hidden_layer_sizes=(64, 32), max_iter=200,
+            early_stopping=True, random_state=seed
+        )
+    raise ValueError(f"Unknown model_type: {model_type}")
+
+
+def eval_10fold_multiseed(X, y, feature_names, model_type, label, seeds=SEEDS):
+    rows = []
+    for seed in seeds:
+        skf = StratifiedKFold(n_splits=10, shuffle=True, random_state=seed)
+        f_acc, f_prec, f_rec, f_f1, f_jacc, f_auc, f_loss, f_brier, f_tr, f_inf = (
+            [], [], [], [], [], [], [], [], [], []
+        )
+
+        for tr, te in skf.split(X, y):
+            pipe = Pipeline([
+                ("prep", PaperFCFPreprocessor(feature_names)),
+                ("clf", make_model(model_type, seed, spatial=False))
+            ])
+            t0 = time.perf_counter()
+            pipe.fit(X[tr], y[tr])
+            tr_sec = time.perf_counter() - t0
+
+            t1 = time.perf_counter()
+            prob = pipe.predict_proba(X[te])[:, 1]
+            inf_ms_1k = ((time.perf_counter() - t1) / len(te)) * 1e6  # ms per 1,000 samples
+            pred = (prob >= 0.5).astype(int)
+
+            tn, fp, fn, tp = confusion_matrix(y[te], pred, labels=[0, 1]).ravel()
+            f_acc.append(accuracy_score(y[te], pred))
+            f_prec.append(precision_score(y[te], pred))
+            f_rec.append(recall_score(y[te], pred))
+            f_f1.append(f1_score(y[te], pred))
+            f_jacc.append(tp / max(tp + fp + fn, 1))
+            f_auc.append(roc_auc_score(y[te], prob))
+            f_loss.append(log_loss(y[te], prob))
+            f_brier.append(brier_score_loss(y[te], prob))
+            f_tr.append(tr_sec)
+            f_inf.append(inf_ms_1k)
+
+        rows.append({
+            "experiment": label, "cv": "10fold", "model": model_type, "seed": seed,
+            "acc": np.mean(f_acc), "prec": np.mean(f_prec), "rec": np.mean(f_rec),
+            "f1": np.mean(f_f1), "jaccard": np.mean(f_jacc), "auc": np.mean(f_auc),
+            "logloss": np.mean(f_loss), "brier": np.mean(f_brier),
+            "train_s_per_fold": np.mean(f_tr), "infer_ms_1k": np.mean(f_inf),
+        })
+
+    res = pd.DataFrame(rows)
     log(
-        f"{label:38s} | Acc: {np.mean(accs):.4f} (+/-{np.std(accs):.4f}) | "
-        f"Prec: {np.mean(precs):.4f} | Rec: {np.mean(recs):.4f} | "
-        f"F1: {np.mean(f1s):.4f} | AUC: {np.mean(aucs):.4f} (+/-{np.std(aucs):.4f}) | "
-        f"Brier: {np.mean(briers):.4f}"
+        f"{label:36s} | Acc: {res['acc'].mean():.4f}±{res['acc'].std():.4f} | "
+        f"Jacc: {res['jaccard'].mean():.4f}±{res['jaccard'].std():.4f} | "
+        f"AUC: {res['auc'].mean():.4f}±{res['auc'].std():.4f} | "
+        f"Train: {res['train_s_per_fold'].mean():.2f}s | Inf: {res['infer_ms_1k'].mean():.2f}ms/1k"
     )
+    return rows
+
+
+def eval_spatial_multiseed(X, y, feature_names, groups, model_type, calibrate, label, seeds=SEEDS):
+    rows = []
+    gkf = GroupKFold(n_splits=10)
+    for seed in seeds:
+        f_acc, f_prec, f_rec, f_f1, f_jacc, f_auc, f_loss, f_brier, f_tr, f_inf = (
+            [], [], [], [], [], [], [], [], [], []
+        )
+
+        for tr, te in gkf.split(X, y, groups=groups):
+            base = make_model(model_type, seed, spatial=True)
+            clf = CalibratedClassifierCV(base, method="isotonic", cv=3) if calibrate else base
+            pipe = Pipeline([
+                ("prep", PaperFCFPreprocessor(feature_names)),
+                ("clf", clf)
+            ])
+            t0 = time.perf_counter()
+            pipe.fit(X[tr], y[tr])
+            tr_sec = time.perf_counter() - t0
+
+            t1 = time.perf_counter()
+            prob = pipe.predict_proba(X[te])[:, 1]
+            inf_ms_1k = ((time.perf_counter() - t1) / len(te)) * 1e6
+            pred = (prob >= 0.5).astype(int)
+
+            tn, fp, fn, tp = confusion_matrix(y[te], pred, labels=[0, 1]).ravel()
+            f_acc.append(accuracy_score(y[te], pred))
+            f_prec.append(precision_score(y[te], pred))
+            f_rec.append(recall_score(y[te], pred))
+            f_f1.append(f1_score(y[te], pred))
+            f_jacc.append(tp / max(tp + fp + fn, 1))
+            f_auc.append(roc_auc_score(y[te], prob))
+            f_loss.append(log_loss(y[te], prob))
+            f_brier.append(brier_score_loss(y[te], prob))
+            f_tr.append(tr_sec)
+            f_inf.append(inf_ms_1k)
+
+        rows.append({
+            "experiment": label, "cv": "spatial_0.5deg", "model": model_type, "seed": seed,
+            "acc": np.mean(f_acc), "prec": np.mean(f_prec), "rec": np.mean(f_rec),
+            "f1": np.mean(f_f1), "jaccard": np.mean(f_jacc), "auc": np.mean(f_auc),
+            "logloss": np.mean(f_loss), "brier": np.mean(f_brier),
+            "train_s_per_fold": np.mean(f_tr), "infer_ms_1k": np.mean(f_inf),
+        })
+
+    res = pd.DataFrame(rows)
+    log(
+        f"{label:36s} | Acc: {res['acc'].mean():.4f}±{res['acc'].std():.4f} | "
+        f"AUC: {res['auc'].mean():.4f}±{res['auc'].std():.4f} | "
+        f"Brier: {res['brier'].mean():.4f} | Train: {res['train_s_per_fold'].mean():.2f}s"
+    )
+    return rows
 
 
 def save_feature_importance_plot(X, y, feature_names):
     prep = PaperFCFPreprocessor(feature_names).fit(X)
     Xp = prep.transform(X)
 
-    lgb_m = lgb.LGBMClassifier(objective="binary", n_estimators=100, learning_rate=0.1, num_leaves=31, random_state=42, verbose=-1).fit(Xp, y)
-    xgb_m = xgb.XGBClassifier(objective="binary:logistic", eval_metric="logloss", n_estimators=100, learning_rate=0.1, max_depth=6, random_state=42).fit(Xp, y)
+    lgb_m = lgb.LGBMClassifier(
+        objective="binary", n_estimators=100, learning_rate=0.1,
+        num_leaves=31, random_state=42, verbose=-1
+    ).fit(Xp, y)
+    xgb_m = xgb.XGBClassifier(
+        objective="binary:logistic", eval_metric="logloss",
+        n_estimators=100, learning_rate=0.1, max_depth=6, random_state=42
+    ).fit(Xp, y)
 
     fig, axes = plt.subplots(1, 2, figsize=(12, 5))
-    for ax, model, title in [(axes[0], xgb_m, "XGBoost Feature Importance"), (axes[1], lgb_m, "LightGBM Feature Importance")]:
+    for ax, model, title in [
+        (axes[0], xgb_m, "XGBoost Feature Importance"),
+        (axes[1], lgb_m, "LightGBM Feature Importance")
+    ]:
         imp = model.feature_importances_
         imp = imp / imp.sum()
         idx = np.argsort(imp)
@@ -310,7 +378,7 @@ def main():
 
         xs, ys = cand_x[chosen], cand_y[chosen]
         sample_coords = list(zip(xs, ys))
-        log(f"Paper-matched sample built: {len(y)} points ({y.sum()} flood, {(1-y).sum()} unbuffered non-flood)")
+        log(f"Paper-matched sample built: {len(y)} points ({y.sum()} flood, {(1 - y).sum()} unbuffered non-flood)")
 
     X_dict = {}
     for fpath in feature_files:
@@ -332,16 +400,45 @@ def main():
     df = df.dropna().reset_index(drop=True)
 
     base_cols = [c for c in df.columns if c not in ("target", "DTDam_km", "spatial_block")]
-    n_base = len(base_cols)
-    log(f"Valid rows after NoData drop: {len(df)} | Features: {n_base} | Spatial Blocks: {df['spatial_block'].nunique()}")
+    dam_cols = base_cols + ["DTDam_km"]
+    log(f"Valid rows after NoData drop: {len(df)} | Features: {len(base_cols)} | Spatial Blocks: {df['spatial_block'].nunique()}")
 
-    eval_paper_10fold(df[base_cols].values, df["target"].values, base_cols, "lgb", "LightGBM Paper-Matched (10-Fold)")
-    eval_paper_10fold(df[base_cols].values, df["target"].values, base_cols, "xgb", "XGBoost Paper-Matched (10-Fold)")
-    eval_paper_10fold(df[base_cols + ["DTDam_km"]].values, df["target"].values, base_cols + ["DTDam_km"], "lgb", "LightGBM + DTDam_km (10-Fold)")
-    eval_spatial_block_cv(df[base_cols].values, df["target"].values, base_cols, df["spatial_block"].values, False, "LightGBM Spatial Block CV (0.5 deg)")
-    eval_spatial_block_cv(df[base_cols].values, df["target"].values, base_cols, df["spatial_block"].values, True,  "LightGBM Spatial + Isotonic Calib")
+    X_base = df[base_cols].values
+    X_dam = df[dam_cols].values
+    y_all = df["target"].values
+    groups = df["spatial_block"].values
 
-    save_feature_importance_plot(df[base_cols].values, df["target"].values, base_cols)
+    all_rows = []
+    # Baseline 10-fold CV (4 GBDT models + MLP)
+    all_rows += eval_10fold_multiseed(X_base, y_all, base_cols, "lgb",      "LightGBM Baseline (10-Fold)")
+    all_rows += eval_10fold_multiseed(X_base, y_all, base_cols, "xgb",      "XGBoost Baseline (10-Fold)")
+    all_rows += eval_10fold_multiseed(X_base, y_all, base_cols, "catboost", "CatBoost Baseline (10-Fold)")
+    all_rows += eval_10fold_multiseed(X_base, y_all, base_cols, "hgb",      "HistGradBoost Baseline (10-Fold)")
+    all_rows += eval_10fold_multiseed(X_base, y_all, base_cols, "mlp",      "MLP Baseline (10-Fold)")
+
+    # Novelty (+DTDam_km) on 10-fold CV
+    all_rows += eval_10fold_multiseed(X_dam, y_all, dam_cols, "lgb",      "LightGBM + DTDam_km (10-Fold)")
+    all_rows += eval_10fold_multiseed(X_dam, y_all, dam_cols, "xgb",      "XGBoost + DTDam_km (10-Fold)")
+    all_rows += eval_10fold_multiseed(X_dam, y_all, dam_cols, "catboost", "CatBoost + DTDam_km (10-Fold)")
+
+    # Spatial Block CV (0.5 deg)
+    all_rows += eval_spatial_multiseed(X_base, y_all, base_cols, groups, "lgb",      False, "LightGBM Spatial CV")
+    all_rows += eval_spatial_multiseed(X_dam,  y_all, dam_cols,  groups, "lgb",      False, "LightGBM + DTDam_km Spatial CV")
+    all_rows += eval_spatial_multiseed(X_dam,  y_all, dam_cols,  groups, "lgb",      True,  "LightGBM + DTDam_km Spatial Calib")
+    all_rows += eval_spatial_multiseed(X_base, y_all, base_cols, groups, "catboost", False, "CatBoost Spatial CV")
+
+    # Save raw and summary CSVs for d3-final repo reproducibility
+    raw_df = pd.DataFrame(all_rows)
+    raw_csv = os.path.join(LOG_DIR, "d3_raw_results.csv")
+    raw_df.to_csv(raw_csv, index=False)
+
+    numeric_cols = ["acc", "prec", "rec", "f1", "jaccard", "auc", "logloss", "brier", "train_s_per_fold", "infer_ms_1k"]
+    summary_df = raw_df.groupby(["experiment", "cv", "model"], sort=False)[numeric_cols].agg(["mean", "std"])
+    summary_csv = os.path.join(LOG_DIR, "d3_summary.csv")
+    summary_df.to_csv(summary_csv)
+    log(f"Saved D3 raw results to {raw_csv} and summary to {summary_csv}")
+
+    save_feature_importance_plot(X_base, y_all, base_cols)
 
 
 if __name__ == "__main__":
